@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: voe-finder
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: API_KEY
+        generateValue: true
+      - key: ALLOWED_DOMAINS
+        value: coflix.red
