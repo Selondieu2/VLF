@@ -1,69 +1,84 @@
-# VOE Link Finder — Render
+# VOE Finder — Playwright
 
-Petit service FastAPI + Playwright/Chromium. Il reçoit une URL de page Coflix autorisée, observe les requêtes, navigations de frames et réponses textuelles, puis renvoie les URLs `voe.sx` ou `voe.to` trouvées.
+Service web FastAPI qui ouvre une page Coflix dans Chromium avec Playwright,
+attend l'exécution du JavaScript, puis cherche les liens VOE présents dans le
+DOM rendu et dans les réponses texte/JSON observées.
 
-## Fichiers
+## Déploiement sur Render
 
-- `app.py` : API HTTP et inspection réseau
-- `Dockerfile` : image Playwright officielle avec Chromium
-- `requirements.txt` : dépendances Python
-- `render.yaml` : configuration Render Blueprint
-- `.gitignore` : fichiers à ne pas envoyer sur GitHub
+1. Décompresse l'archive.
+2. Envoie tous les fichiers du dossier du projet dans un dépôt GitHub.
+3. Sur Render, crée un **New Web Service** et connecte le dépôt GitHub.
+4. Render doit détecter le `Dockerfile` (runtime Docker).
+5. Choisis le plan Free et lance le déploiement.
+6. Attends que le service soit `Live`.
 
-## Déploiement Render gratuit
+Aucune variable API_KEY n'est nécessaire.
 
-1. Créer un dépôt GitHub et y envoyer tous les fichiers de ce dossier.
-2. Dans Render, choisir **New → Blueprint** et connecter le dépôt, ou créer un **Web Service** Docker.
-3. Choisir le forfait **Free**.
-4. Vérifier les variables :
-   - `API_KEY` : clé secrète générée par Render (ne pas la publier).
-   - `ALLOWED_DOMAINS` : `coflix.red` par défaut. Modifier si ton domaine Coflix est différent.
-5. Déployer et attendre que le health check `/` réponde `{"status":"ok",...}`.
+## Tester
 
-L'image Playwright contient Chromium et ses dépendances. La version Python Playwright est alignée sur la version de l'image Docker.
-
-## Utilisation
-
-L'URL du service sera par exemple `https://voe-finder.onrender.com`.
-
-Envoyer une requête POST sur `/extract` avec l'en-tête `X-API-Key` et un JSON :
+Vérifier l'état :
 
 ```bash
-curl -X POST "https://voe-finder.onrender.com/extract" \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: TA_CLE_API" \
-  -d '{"url":"https://coflix.red/URL-DE-LA-PAGE","wait_seconds":20}'
+curl https://TON-SERVICE.onrender.com/
 ```
 
-Réponse possible :
+Extraire les liens :
+
+```bash
+curl -X POST "https://TON-SERVICE.onrender.com/extract" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://coflix.red/film/todo-lo-que-nunca-fuimos/",
+    "wait_seconds": 5
+  }'
+```
+
+Réponse indicative :
 
 ```json
 {
   "success": true,
-  "source_url": "https://coflix.red/URL-DE-LA-PAGE",
   "count": 1,
-  "voe_links": ["https://voe.sx/..."],
-  "note": "...",
+  "links": [
+    "https://voe.sx/..."
+  ],
   "warning": null
 }
 ```
 
-Tu peux aussi ouvrir `/docs` dans ton navigateur pour utiliser l'interface Swagger. Dans `/docs`, clique sur `POST /extract`, puis **Try it out**. Pour envoyer la clé, clique sur le cadenas **Authorize** si disponible, ou utilise plutôt `curl` pour ajouter l'en-tête `X-API-Key`.
+Les résultats dépendent du contenu réellement renvoyé par le site au moment
+de la requête. Un lien peut être temporaire ou ne pas être disponible.
 
-## Limites importantes
+## Depuis Python
 
-- Le service ne détecte que les liens exposés dans les requêtes, navigations et réponses réseau observées pendant le délai indiqué.
-- Il ne clique pas automatiquement sur le lecteur. Si le lien n'est généré qu'après un clic ou une interaction utilisateur, cette version peut ne rien trouver. Il faudra alors adapter l'interaction à la structure réelle de la page, sans contourner les protections d'accès.
-- Il ne contourne pas les DRM, captchas, authentifications ou contrôles d'accès.
-- Le domaine cible est limité par défaut à `coflix.red`. Pour autoriser un autre domaine que tu contrôles ou que tu es autorisé à analyser, change `ALLOWED_DOMAINS` dans les variables Render.
-- Render Free met les services en veille après 15 minutes sans requête entrante. Le premier appel suivant peut prendre environ une minute.
-- Le système de fichiers du service gratuit est éphémère. Les résultats sont renvoyés dans la réponse HTTP et ne sont pas conservés sur le disque.
-- Une requête d'extraction peut prendre jusqu'à environ 60 secondes de chargement plus le délai d'observation.
+```python
+import requests
 
-## Test de santé
+api_url = "https://TON-SERVICE.onrender.com/extract"
 
-`GET /` doit renvoyer :
+response = requests.post(
+    api_url,
+    json={
+        "url": "https://coflix.red/film/todo-lo-que-nunca-fuimos/",
+        "wait_seconds": 5,
+    },
+    timeout=120,
+)
 
-```json
-{"status":"ok","service":"VOE Link Finder"}
+response.raise_for_status()
+print(response.json())
 ```
+
+## Notes importantes
+
+- Playwright et Chromium tournent sur Render, pas dans Termux.
+- Le premier appel après une période d'inactivité peut être lent avec le plan
+  gratuit de Render.
+- `wait_seconds` règle l'attente supplémentaire après le chargement initial.
+- Si le site répond HTTP 403, le service le signale. Playwright ne garantit
+  pas l'accès lorsqu'un serveur refuse la requête.
+- Le service accepte uniquement les URL HTTPS de `coflix.red` et `www.coflix.red`.
+- Le service n'est pas protégé par une clé API : toute personne connaissant
+  l'adresse du service peut appeler `/extract`. Évite d'y placer des données
+  privées et désactive le service si tu ne l'utilises plus.

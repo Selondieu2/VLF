@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: voe-finder-playwright
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
