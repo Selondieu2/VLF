@@ -1,229 +1,269 @@
+"""API FastAPI qui charge une page Coflix avec Chromium et cherche les liens VOE."""
+
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import re
-import socket
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field
 from playwright.async_api import (
     Browser,
     BrowserContext,
+    Error as PlaywrightError,
     Page,
-    Response,
     async_playwright,
 )
 
 ALLOWED_HOSTS = {"coflix.red", "www.coflix.red"}
-VOE_HOST_PATTERN = re.compile(r"(^|\.)voe\.(sx|to)$", re.IGNORECASE)
-URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+VOE_PATTERN = re.compile(r"https?://[^\s\"'<>\\]+(?:voe\.sx|voe\.to)[^\s\"'<>\\]*", re.IGNORECASE)
 
-browser: Browser | None = None
-playwright = None
-browser_lock = asyncio.Lock()
+# Ces en-têtes reprennent ceux du script Requests qui fonctionne chez toi.
+# Chromium gère lui-même certains en-têtes de transport, notamment Connection.
+BROWSER_HEADERS = {
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;"
+        "q=0.9,image/avif,image/webp,*/*;q=0.8"
+    ),
+    "Accept-Language": "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Accept-Encoding": "gzip, deflate",
+    "Upgrade-Insecure-Requests": "1",
+}
+USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 12; Mobile) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Mobile Safari/537.36"
+)
 
 
 class ExtractRequest(BaseModel):
-    url: HttpUrl
-    wait_seconds: int = Field(default=5, ge=1, le=20)
+    """Paramètres de la page à analyser."""
+
+    url: str = Field(..., description="URL d'une page film ou série Coflix")
+    wait_seconds: int = Field(default=3, ge=1, le=15)
 
 
-def validate_target_url(value: str) -> str:
-    parsed = urlparse(value)
+class BrowserManager:
+    """Gère une instance Chromium réutilisable."""
 
-    if parsed.scheme != "https":
-        raise HTTPException(status_code=400, detail="Seules les URL HTTPS sont acceptées.")
+    def __init__(self) -> None:
+        self.playwright: Any | None = None
+        self.browser: Browser | None = None
 
-    host = (parsed.hostname or "").lower()
-    if host not in ALLOWED_HOSTS:
-        raise HTTPException(
-            status_code=400,
-            detail="Domaine non autorisé. Utilise une URL de coflix.red.",
+    async def start(self) -> None:
+        self.playwright = await async_playwright().start()
+        self.browser = await self.playwright.chromium.launch(headless=True)
+
+    async def stop(self) -> None:
+        if self.browser is not None:
+            await self.browser.close()
+            self.browser = None
+        if self.playwright is not None:
+            await self.playwright.stop()
+            self.playwright = None
+
+    async def new_context(self) -> BrowserContext:
+        if self.browser is None:
+            raise RuntimeError("Chromium n'est pas démarré.")
+        return await self.browser.new_context(
+            user_agent=USER_AGENT,
+            extra_http_headers=BROWSER_HEADERS,
+            locale="fr-FR",
+            viewport={"width": 412, "height": 915},
+            is_mobile=True,
+            has_touch=True,
         )
 
-    try:
-        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        raise HTTPException(status_code=400, detail="Impossible de résoudre le domaine.")
 
-    for item in addresses:
-        ip = ipaddress.ip_address(item[4][0])
-        if not ip.is_global:
-            raise HTTPException(status_code=400, detail="Adresse réseau non publique refusée.")
-
-    return value
-
-
-def is_voe_url(value: str) -> bool:
-    try:
-        host = (urlparse(value).hostname or "").lower()
-        return bool(VOE_HOST_PATTERN.search(host))
-    except Exception:
-        return False
-
-
-def clean_url(value: str) -> str:
-    return value.rstrip(").,;]}")
-
-
-def add_candidate(collection: list[str], value: str) -> None:
-    value = clean_url(value.strip())
-    if value.startswith(("http://", "https://")) and is_voe_url(value):
-        if value not in collection:
-            collection.append(value)
-
-
-async def collect_page_links(page: Page, found: list[str]) -> None:
-    # Lien de téléchargement observé dans le HTML chargé par le navigateur.
-    selectors = [
-        "a.cfp-dl-chip[href]",
-        ".cfp-dl a[href]",
-        "a[href*='voe.sx']",
-        "a[href*='voe.to']",
-    ]
-
-    for selector in selectors:
-        try:
-            elements = await page.locator(selector).evaluate_all(
-                "(els) => els.map(el => el.href).filter(Boolean)"
-            )
-            for href in elements:
-                add_candidate(found, href)
-        except Exception:
-            continue
-
-    # Recherche complémentaire dans le HTML rendu, après exécution du JavaScript.
-    try:
-        html = await page.content()
-        for match in URL_PATTERN.findall(html):
-            add_candidate(found, match)
-    except Exception:
-        pass
+browser_manager = BrowserManager()
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    global browser, playwright
-    playwright = await async_playwright().start()
-    browser = await playwright.chromium.launch(
-        headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage"],
-    )
-    yield
-    if browser:
-        await browser.close()
-    if playwright:
-        await playwright.stop()
+async def lifespan(_: FastAPI):
+    await browser_manager.start()
+    try:
+        yield
+    finally:
+        await browser_manager.stop()
 
 
 app = FastAPI(
     title="VOE Finder",
-    description="Extraction de liens VOE depuis une page Coflix avec Chromium et Playwright.",
-    version="2.0.0",
+    description="Recherche les liens VOE présents dans une page Coflix rendue par Chromium.",
+    version="1.0.0",
     lifespan=lifespan,
 )
 
 
+def validate_coflix_url(url: str) -> str:
+    """Refuse les URL qui ne pointent pas vers le domaine Coflix autorisé."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in ALLOWED_HOSTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Seules les URL de coflix.red sont autorisées.",
+        )
+    return url
+
+
+def unique(values: list[str]) -> list[str]:
+    """Conserve l'ordre et supprime les doublons."""
+    return list(dict.fromkeys(value.strip() for value in values if value.strip()))
+
+
+async def collect_page_data(page: Page) -> tuple[list[str], list[str]]:
+    """Récupère les liens des ancres, iframes et ressources des frames."""
+    hrefs: list[str] = []
+    frame_urls: list[str] = []
+
+    for frame in page.frames:
+        if frame.url and frame.url != "about:blank":
+            frame_urls.append(frame.url)
+        try:
+            values = await frame.locator("a[href], iframe[src], source[src]").evaluate_all(
+                "elements => elements.map(element => element.href || element.src).filter(Boolean)"
+            )
+            hrefs.extend(str(value) for value in values)
+        except PlaywrightError:
+            # Une frame peut disparaître pendant le chargement.
+            continue
+
+    return unique(hrefs), unique(frame_urls)
+
+
+async def click_voe_server_if_needed(page: Page) -> None:
+    """Clique sur un contrôle VOE visible si Coflix présente un bouton serveur."""
+    try:
+        candidates = page.locator("button, [role='button']").filter(
+            has_text=re.compile(r"\bvoe\b", re.IGNORECASE)
+        )
+        if await candidates.count() > 0:
+            await candidates.first.click(timeout=2500)
+            await page.wait_for_timeout(3000)
+    except PlaywrightError:
+        # Le serveur peut déjà être un lien, ou le contrôle peut ne pas être cliquable.
+        return
+
+
+async def extract_voe_links(url: str, wait_seconds: int) -> dict[str, Any]:
+    context = await browser_manager.new_context()
+    page = await context.new_page()
+    response_status: int | None = None
+    final_url = url
+    page_title = ""
+    response_content: list[str] = []
+    response_tasks: set[asyncio.Task[None]] = set()
+
+    async def read_response(response: Any) -> None:
+        """Lit les réponses document/XHR/fetch utiles à la recherche des liens."""
+        try:
+            resource_type = response.request.resource_type
+            content_type = response.headers.get("content-type", "").lower()
+            if resource_type not in {"document", "xhr", "fetch"}:
+                return
+            if not any(kind in content_type for kind in ("text", "json", "javascript", "html")):
+                return
+            body = await response.body()
+            if len(body) <= 2_000_000:
+                response_content.append(body.decode("utf-8", errors="ignore"))
+                response_content.append(response.url)
+        except (PlaywrightError, AttributeError):
+            return
+
+    def on_response(response: Any) -> None:
+        task = asyncio.create_task(read_response(response))
+        response_tasks.add(task)
+        task.add_done_callback(response_tasks.discard)
+
+    page.on("response", on_response)
+
+    try:
+        response = await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=45000,
+        )
+        if response is not None:
+            response_status = response.status
+
+        # Laisse le JavaScript de Coflix ajouter les serveurs au DOM.
+        await page.wait_for_timeout(wait_seconds * 1000)
+        await click_voe_server_if_needed(page)
+        await page.wait_for_timeout(1000)
+        if response_tasks:
+            await asyncio.gather(*list(response_tasks), return_exceptions=True)
+
+        final_url = page.url
+        try:
+            page_title = await page.title()
+        except PlaywrightError:
+            page_title = ""
+
+        hrefs, frame_urls = await collect_page_data(page)
+        candidate_text = "\n".join(hrefs + frame_urls + response_content)
+
+        # Recherche également les URL VOE écrites dans le DOM rendu.
+        try:
+            rendered_html = await page.content()
+            candidate_text += "\n" + rendered_html
+        except PlaywrightError:
+            rendered_html = ""
+
+        found = VOE_PATTERN.findall(candidate_text)
+        links = unique(found)
+
+        warning: list[str] = []
+        if response_status == 403:
+            warning.append(
+                "Coflix a répondu HTTP 403 depuis le serveur Render. "
+                "Les en-têtes du navigateur ne garantissent pas l'accès à la page."
+            )
+        if not links:
+            warning.append(
+                "Aucun lien VOE détecté. Il peut être chargé après une action supplémentaire "
+                "ou ne pas être accessible depuis Render."
+            )
+
+        return {
+            "success": bool(links),
+            "requested_url": url,
+            "final_url": final_url,
+            "http_status": response_status,
+            "page_title": page_title,
+            "count": len(links),
+            "links": links,
+            "warning": warning,
+        }
+    except PlaywrightError as error:
+        return {
+            "success": False,
+            "requested_url": url,
+            "final_url": final_url,
+            "http_status": response_status,
+            "page_title": page_title,
+            "count": 0,
+            "links": [],
+            "warning": [f"Erreur Playwright : {error}"],
+        }
+    finally:
+        await context.close()
+
+
 @app.get("/")
-async def health() -> dict[str, Any]:
+async def health_check() -> dict[str, str | bool]:
+    """Vérifie que l'API et Chromium sont disponibles."""
     return {
         "status": "ok",
         "service": "VOE Finder",
-        "browser_ready": browser is not None,
+        "browser_ready": browser_manager.browser is not None,
     }
 
 
 @app.post("/extract")
 async def extract(request: ExtractRequest) -> dict[str, Any]:
-    if browser is None:
-        raise HTTPException(status_code=503, detail="Le navigateur n'est pas encore prêt.")
-
-    target_url = validate_target_url(str(request.url))
-    found: list[str] = []
-    response_status: int | None = None
-    page_title: str | None = None
-    final_url: str | None = None
-    warnings: list[str] = []
-
-    async with browser_lock:
-        context: BrowserContext = await browser.new_context(
-            viewport={"width": 1365, "height": 900},
-            locale="fr-FR",
-            java_script_enabled=True,
-            accept_downloads=False,
-        )
-        page = await context.new_page()
-
-        async def on_response(response: Response) -> None:
-            # Les réponses HTML/JSON du site peuvent contenir des URL générées.
-            try:
-                response_url = response.url
-                if not response_url.startswith("https://coflix.red/"):
-                    return
-                content_type = (response.headers.get("content-type") or "").lower()
-                if "json" not in content_type and "text" not in content_type:
-                    return
-                if response.request.resource_type not in {"document", "xhr", "fetch"}:
-                    return
-                body = await response.text()
-                for match in URL_PATTERN.findall(body):
-                    add_candidate(found, match)
-            except Exception:
-                return
-
-        page.on("response", lambda response: asyncio.create_task(on_response(response)))
-
-        try:
-            response = await page.goto(
-                target_url,
-                wait_until="domcontentloaded",
-                timeout=60000,
-            )
-            if response:
-                response_status = response.status
-
-            # Laisse le JavaScript de la page charger les serveurs et les liens.
-            try:
-                await page.wait_for_load_state("networkidle", timeout=15000)
-            except Exception:
-                pass
-
-            await page.wait_for_timeout(request.wait_seconds * 1000)
-            await collect_page_links(page, found)
-
-            # Quelques pages remplissent leurs éléments avec un léger délai.
-            for _ in range(2):
-                await page.wait_for_timeout(1500)
-                await collect_page_links(page, found)
-
-            page_title = await page.title()
-            final_url = page.url
-
-            if response_status == 403:
-                warnings.append(
-                    "Coflix a répondu HTTP 403. Playwright n'a pas pu accéder normalement à la page."
-                )
-            if not found:
-                warnings.append(
-                    "Aucun lien VOE détecté dans le DOM rendu ni dans les réponses texte/JSON observées."
-                )
-
-        except Exception as exc:
-            warnings.append(f"Erreur pendant le chargement : {type(exc).__name__}: {exc}")
-        finally:
-            await context.close()
-
-    return {
-        "success": bool(found),
-        "requested_url": target_url,
-        "final_url": final_url,
-        "http_status": response_status,
-        "page_title": page_title,
-        "count": len(found),
-        "links": found,
-        "warning": warnings or None,
-    }
+    """Charge la page Coflix et renvoie les liens VOE détectés."""
+    url = validate_coflix_url(request.url)
+    return await extract_voe_links(url, request.wait_seconds)

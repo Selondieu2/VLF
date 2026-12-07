@@ -4,6 +4,4 @@ services:
     runtime: docker
     plan: free
     healthCheckPath: /
-    envVars:
-      - key: PYTHONUNBUFFERED
-        value: "1"
+    autoDeploy: true
