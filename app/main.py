@@ -249,7 +249,7 @@ async def extract_voe_links(url: str, wait_seconds: int) -> dict[str, Any]:
         except PlaywrightError:
             rendered_html = ""
 
-        found = VOE_PATTERN.findall(candidate_text)
+        found = URL_PATTERN.findall(candidate_text)
         links = unique(found)
 
         warning: list[str] = []
