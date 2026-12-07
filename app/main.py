@@ -19,7 +19,8 @@ from playwright.async_api import (
 )
 
 ALLOWED_HOSTS = {"coflix.red", "www.coflix.red"}
-VOE_PATTERN = re.compile(r"https?://[^\s\"'<>\\]+(?:voe\.sx|voe\.to)[^\s\"'<>\\]*", re.IGNORECASE)
+URL_PATTERN = re.compile(r"""https?://[^\s"'<>]+""", re.IGNORECASE)
+VOE_HOSTS = {"voe.sx", "voe.to"}
 
 # Ces en-têtes reprennent ceux du script Requests qui fonctionne chez toi.
 # Chromium gère lui-même certains en-têtes de transport, notamment Connection.
@@ -134,19 +135,57 @@ async def collect_page_data(page: Page) -> tuple[list[str], list[str]]:
     return unique(hrefs), unique(frame_urls)
 
 
-async def click_voe_server_if_needed(page: Page) -> None:
-    """Clique sur un contrôle VOE visible si Coflix présente un bouton serveur."""
+async def collect_voe_download_links(page: Page) -> list[str]:
+    """Récupère les liens VOE de la section de téléchargement Coflix."""
+    selector = (
+        "a.cfp-dl-chip[href], "
+        "a[href*='voe.sx'], "
+        "a[href*='voe.to']"
+    )
     try:
-        candidates = page.locator("button, [role='button']").filter(
-            has_text=re.compile(r"\bvoe\b", re.IGNORECASE)
+        elements = await page.locator(selector).evaluate_all(
+            """items => items.map(item => ({
+                href: item.href || item.getAttribute("href") || "",
+                text: (item.innerText || item.textContent || "").trim(),
+                class_name: item.className || ""
+            }))"""
         )
-        if await candidates.count() > 0:
-            await candidates.first.click(timeout=2500)
-            await page.wait_for_timeout(3000)
     except PlaywrightError:
-        # Le serveur peut déjà être un lien, ou le contrôle peut ne pas être cliquable.
-        return
+        return []
 
+    links: list[str] = []
+    for element in elements:
+        href = str(element.get("href", "")).strip()
+        if not href:
+            continue
+
+        hostname = (urlparse(href).hostname or "").lower()
+        is_voe_host = any(
+            hostname == host or hostname.endswith(f".{host}")
+            for host in VOE_HOSTS
+        )
+        is_voe_chip = (
+            "cfp-dl-chip" in str(element.get("class_name", "")).split()
+            and re.search(r"\bvoe\b", str(element.get("text", "")), re.IGNORECASE)
+        )
+        if is_voe_host or is_voe_chip:
+            links.append(href)
+
+    return unique(links)
+
+
+def extract_voe_urls_from_text(content: str) -> list[str]:
+    """Repère les URL VOE dans le HTML et les réponses réseau."""
+    links: list[str] = []
+    for match in URL_PATTERN.findall(content):
+        url = match.rstrip(".,;:!?)]}")
+        hostname = (urlparse(url).hostname or "").lower()
+        if any(
+            hostname == host or hostname.endswith(f".{host}")
+            for host in VOE_HOSTS
+        ):
+            links.append(url)
+    return unique(links)
 
 async def extract_voe_links(url: str, wait_seconds: int) -> dict[str, Any]:
     context = await browser_manager.new_context()
@@ -191,8 +230,6 @@ async def extract_voe_links(url: str, wait_seconds: int) -> dict[str, Any]:
 
         # Laisse le JavaScript de Coflix ajouter les serveurs au DOM.
         await page.wait_for_timeout(wait_seconds * 1000)
-        await click_voe_server_if_needed(page)
-        await page.wait_for_timeout(1000)
         if response_tasks:
             await asyncio.gather(*list(response_tasks), return_exceptions=True)
 
