@@ -1,1 +1,0 @@
-"""VOE Finder application package."""

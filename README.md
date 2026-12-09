@@ -1,43 +1,45 @@
-# VOE Finder – Playwright / Render
+# Coflix → VOE Cloner
 
-API FastAPI qui ouvre une page Coflix avec Chromium, attend le chargement JavaScript et recherche les URL VOE présentes dans la page rendue.
+Service Python destiné à Render. Il surveille quatre sources Coflix et clone les fichiers VOE autorisés à l'aide de `file_code`.
 
-## Déploiement sur Render
+## Choix d'architecture
 
-1. Décompresse ce projet dans le dossier de ton dépôt GitHub existant.
-2. Conserve le dossier `.git` de ton dépôt.
-3. Envoie les modifications sur GitHub :
+- Playwright exclusivement pour les communications HTTP et le navigateur.
+- Aucun `requests`, `httpx` ou `aiohttp`.
+- Un navigateur Chromium partagé et plusieurs pages indépendantes.
+- Quatre pipelines : épisodes, films, séries et animes.
+- Chaque pipeline interroge sa propre source, détecte, scrape puis clone.
+- Les contenus d'un même pipeline sont traités séquentiellement.
+- Le scraping d'un contenu précède toujours son clonage.
+- Toutes les 300 secondes, quatre nouvelles tâches sont lancées sans attendre les tâches des cycles précédents.
+- Cache et protection des contenus en cours uniquement en RAM.
 
-```bash
-git add -A
-git commit -m "Use Playwright with browser headers"
-git push origin main
-```
+## Variables Render
 
-4. Render doit reconstruire le service Docker automatiquement si le dépôt est connecté et l'auto-déploiement activé.
+- `VOE_API_KEY` : clé API VOE.
+- `COFLIX_BASE_URL` : URL de base Coflix, normalement `https://coflix.red`.
 
-Aucune variable d'environnement ni clé API n'est nécessaire. Le port est fourni automatiquement par Render.
+## Déploiement
 
-## Tester l'API
+1. Envoyer ce dossier sur GitHub.
+2. Créer un Web Service Render depuis le dépôt.
+3. Choisir le runtime Docker.
+4. Ajouter les deux variables d'environnement.
+5. Déployer.
+6. Configurer UptimeRobot sur `https://VOTRE-SERVICE.onrender.com/health`.
 
-Vérifier le service :
+## Point important sur le clonage VOE
 
-```bash
-curl https://TON-SERVICE.onrender.com/
-```
+La documentation VOE fournie montre l'exemple `file_code=...` dans l'URL de clonage, mais son tableau de paramètres décrit `url`. Ce projet suit la demande d'utiliser `file_code`. Il faut valider ce paramètre avec un code dont le propriétaire autorise explicitement le clonage.
 
-Extraire les liens :
+## Ancienneté
 
-```bash
-curl -X POST https://TON-SERVICE.onrender.com/extract \
-  -H "Content-Type: application/json" \
-  -d '{"url":"https://coflix.red/film/todo-lo-que-nunca-fuimos/","wait_seconds":3}'
-```
+Les flux XML utilisent `PubDate`. La page d'accueil utilise les libellés relatifs `md-ep-time`. Les dates sont comparées à la seconde : moins de 300 secondes = traitement direct, exactement 300 secondes = consultation du cache des codes clonés, plus de 300 secondes = contenu ignoré. Le cache des liens clonés ne sert qu'à la branche de 300 secondes exactement.
 
-La réponse contient `http_status`, `page_title`, `count`, `links` et `warning`.
+Le cache est volontairement volatile : un redémarrage le vide.
 
-## Important
+## Limites opérationnelles
 
-Les en-têtes HTTP du navigateur reprennent ceux du script Requests : `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding` et `Upgrade-Insecure-Requests`. Chromium gère lui-même certains en-têtes de transport comme `Connection`.
+Le nombre de cycles actifs peut augmenter si un traitement dépasse durablement l'intervalle de cinq minutes. C'est la conséquence du comportement demandé : les cycles ne sont ni retardés ni annulés pour attendre les précédents. Sur Render gratuit, surveiller la mémoire et les logs.
 
-Le délai de 3 secondes laisse au JavaScript le temps d'ajouter les serveurs au DOM. Si Coflix répond HTTP 403 depuis Render, l'API le signalera : les en-têtes ne garantissent pas qu'un site autorise l'accès depuis chaque serveur ou réseau.
+Le site Coflix peut refuser ou modifier ses réponses (notamment via Cloudflare). Les headers navigateur ne garantissent pas à eux seuls l'accès.

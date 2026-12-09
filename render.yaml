@@ -1,7 +1,11 @@
 services:
   - type: web
-    name: voe-finder-playwright
+    name: coflix-voe-cloner
     runtime: docker
     plan: free
-    healthCheckPath: /
-    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: VOE_API_KEY
+        sync: false
+      - key: COFLIX_BASE_URL
+        value: https://coflix.red
