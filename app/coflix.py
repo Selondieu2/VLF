@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
-from xml.etree import ElementTree
 
 from app.models import ContentItem, EpisodeItem
 
@@ -101,12 +100,7 @@ class FeedParser(HTMLParser):
 
 
 def parse_feed(xml_text: str, base_url: str, source_type: str) -> list[ContentItem]:
-    """Extrait les items RSS; ElementTree valide le document avant extraction."""
-    try:
-        ElementTree.fromstring(xml_text)
-    except ElementTree.ParseError as error:
-        raise ValueError(f"Flux XML invalide : {error}") from error
-
+    """Extrait les éléments RSS du flux reçu."""
     parser = FeedParser(base_url, source_type)
     parser.feed(xml_text)
     return parser.items
