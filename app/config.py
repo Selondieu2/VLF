@@ -1,6 +1,6 @@
 import os
 
-CHECK_INTERVAL_SECONDS = 300
+CHECK_INTERVAL_SECONDS = 360
 VOE_LINK_WAIT_SECONDS = 10
 
 COFLIX_BASE_URL = os.getenv("COFLIX_BASE_URL", "https://coflix.red").rstrip("/")
