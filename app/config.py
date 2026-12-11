@@ -24,7 +24,7 @@ HEADERS = {
 
 SOURCE_URLS = {
     "episodes": COFLIX_BASE_URL,
-    "movies": f"{COFLIX_BASE_URL}/feed?post_type=movies",
-    "series": f"{COFLIX_BASE_URL}/feed?post_type=series",
-    "animes": f"{COFLIX_BASE_URL}/feed?post_type=animes",
+    "movies": f"{COFLIX_BASE_URL}/feed/?post_type=movies",
+    "series": f"{COFLIX_BASE_URL}/feed/?post_type=series",
+    "animes": f"{COFLIX_BASE_URL}/feed/?post_type=animes",
 }
