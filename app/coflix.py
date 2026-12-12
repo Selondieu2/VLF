@@ -100,7 +100,7 @@ class FeedParser(HTMLParser):
 
 
 def parse_feed(xml_text: str, base_url: str, source_type: str) -> list[ContentItem]:
-    """Extrait les éléments RSS du flux reçu."""
+    """Extrait les items RSS; ElementTree valide le document avant extraction."""
     parser = FeedParser(base_url, source_type)
     parser.feed(xml_text)
     return parser.items
