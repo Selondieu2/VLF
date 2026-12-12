@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -5,6 +6,9 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 from app.models import ContentItem, EpisodeItem
+
+
+logger = logging.getLogger(__name__)
 
 
 def _clean_text(value: str) -> str:
@@ -36,6 +40,8 @@ def content_age_seconds(published_at: datetime | None, now: datetime | None = No
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
+
+    logger.info("CLOCK_CHECK | RENDER_UTC=%s", current.astimezone(timezone.utc).isoformat())
 
     # Les dates sources sont à la seconde : on compare des timestamps entiers
     # pour conserver une frontière nette entre 299, 300 et 301 secondes.
@@ -88,11 +94,21 @@ class FeedParser(HTMLParser):
             link = self._current.get("link", "")
             pub_date = self._current.get("pubdate", "")
             if title and link:
+                published_at = _parse_datetime(pub_date)
+                logger.info(
+                    "COFLIX_DATE_CHECK | TYPE=%s | TITLE=%s | RAW_PUBDATE=%s | "
+                    "PARSED_PUBLISHED_UTC=%s | RENDER_UTC=%s",
+                    self.source_type,
+                    title,
+                    pub_date,
+                    published_at.isoformat() if published_at else None,
+                    datetime.now(timezone.utc).isoformat(),
+                )
                 self.items.append(
                     ContentItem(
                         title=title,
                         url=urljoin(self.base_url, link),
-                        published_at=_parse_datetime(pub_date),
+                        published_at=published_at,
                         source_type=self.source_type,
                     )
                 )
@@ -196,13 +212,29 @@ def parse_relative_age(value: str, now: datetime | None = None) -> datetime | No
     current = now or datetime.now(timezone.utc)
 
     if any(word in text for word in ("à l'instant", "maintenant", "juste maintenant")):
+        logger.info(
+            "COFLIX_RELATIVE_DATE_CHECK | LABEL=%s | RENDER_UTC=%s | "
+            "DERIVED_PUBLISHED_UTC=%s",
+            value,
+            current.astimezone(timezone.utc).isoformat(),
+            current.astimezone(timezone.utc).isoformat(),
+        )
         return current
 
     match = re.search(r"(\d+)\s*(seconde|secondes|sec|minute|minutes|min|heure|heures|jour|jours|semaine|semaines|mois|an|ans|année|années)", text)
     if not match:
         if text in {"hier", "il y a un jour"}:
             from datetime import timedelta
-            return current - timedelta(days=1)
+            published_at = current - timedelta(days=1)
+            logger.info(
+                "COFLIX_RELATIVE_DATE_CHECK | LABEL=%s | RENDER_UTC=%s | "
+                "DERIVED_PUBLISHED_UTC=%s",
+                value,
+                current.astimezone(timezone.utc).isoformat(),
+                published_at.astimezone(timezone.utc).isoformat(),
+            )
+            return published_at
+        logger.warning("COFLIX_RELATIVE_DATE_UNPARSED | LABEL=%s", value)
         return None
 
     amount = int(match.group(1))
@@ -224,7 +256,15 @@ def parse_relative_age(value: str, now: datetime | None = None) -> datetime | No
     else:
         delta = timedelta(days=amount * 365)
 
-    return current - delta
+    published_at = current - delta
+    logger.info(
+        "COFLIX_RELATIVE_DATE_CHECK | LABEL=%s | RENDER_UTC=%s | "
+        "DERIVED_PUBLISHED_UTC=%s",
+        value,
+        current.astimezone(timezone.utc).isoformat(),
+        published_at.astimezone(timezone.utc).isoformat(),
+    )
+    return published_at
 
 
 def parse_home_episodes(html: str, base_url: str) -> list[tuple[EpisodeItem, datetime | None]]:
