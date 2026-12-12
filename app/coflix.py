@@ -48,7 +48,7 @@ def is_recent_enough(published_at: datetime | None) -> tuple[bool, int | None]:
     age = content_age_seconds(published_at)
     if age is None:
         return False, None
-    return 0 <= age <= 600, age
+    return 0 <= age <= 18000, age
 
 
 class FeedParser(HTMLParser):
