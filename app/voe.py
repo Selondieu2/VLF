@@ -21,7 +21,6 @@ class VoeClient:
 
     async def clone(self, file_code: str) -> bool:
         await self.rate_limiter.wait_turn()
-        logger.info("DEBUG | VOE_CLONE_REQUEST | FILE_CODE=%s", file_code)
 
         response = await self.request.get(
             VOE_CLONE_URL,
@@ -34,10 +33,6 @@ class VoeClient:
         )
 
         body = await response.text()
-        logger.info(
-            "DEBUG | VOE_CLONE_RESPONSE | FILE_CODE=%s | STATUS=%s | BODY=%r",
-            file_code, response.status, body[:500],
-        )
         try:
             data = await response.json()
         except Exception:
@@ -47,10 +42,8 @@ class VoeClient:
         success = response.ok and data.get("success") is True
         if success:
             logger.info("Clonage VOE réussi : %s", file_code)
-            logger.info("DEBUG | VOE_CLONE_RESULT | FILE_CODE=%s | SUCCESS=True", file_code)
             return True
 
-        logger.warning("DEBUG | VOE_CLONE_RESULT | FILE_CODE=%s | SUCCESS=False", file_code)
         logger.warning(
             "Clonage VOE refusé pour %s (HTTP %s) : %s",
             file_code,
